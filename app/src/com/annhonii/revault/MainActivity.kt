@@ -15,7 +15,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
-import org.json.JSONObject
+import org.json.JSONArray
 import kotlin.concurrent.thread
 
 data class AppEntry(val pkg: String, val label: String)
@@ -99,13 +99,15 @@ class MainActivity : ComponentActivity() {
         runCatching(action).onSuccess(::say).onFailure { say("Failed $label: ${it.message}") }
     }
 
-    fun backup(phone: Boolean, packages: List<String>, options: Options) = work { store ->
-        if (phone) step("Phone data") {
-            val json = PhoneData(this).export()
-            store.save("phone", options) { it.write(json.toString().toByteArray()) }
-            "Saved " + listOf("wifi", "sms", "calls", "contacts")
-                .joinToString { "${json.getJSONArray(it).length()} $it" }
+    fun backup(category: Category, options: Options) = work { store ->
+        step(category.title) {
+            val items = PhoneData(this).export(category)
+            store.save(category.id, options) { it.write(items.toString().toByteArray()) }
+            "Saved ${items.length()} from ${category.title}"
         }
+    }
+
+    fun backupApps(packages: List<String>, options: Options) = work { store ->
         for (pkg in packages) step(pkg) {
             store.save(pkg, options) { AppData(this).backup(pkg, it, options) }
             "Saved $pkg"
@@ -116,8 +118,10 @@ class MainActivity : ComponentActivity() {
         // Oldest first, so the newest version wins if two of one app are selected.
         for (item in chosen.sortedBy { it.time }) step(item.name) {
             store.open(item, passphrase).use { input ->
-                if (item.name == "phone") {
-                    PhoneData(this).restore(JSONObject(input.readBytes().decodeToString()))
+                val category = Category.values().find { it.id == item.name }
+                if (category != null) {
+                    val items = JSONArray(input.readBytes().decodeToString())
+                    "Restored ${PhoneData(this).restore(category, items)} to ${category.title}"
                 } else {
                     AppData(this).restore(item.name, input)
                     "Restored ${item.name}"

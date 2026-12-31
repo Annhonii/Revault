@@ -10,6 +10,14 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+/** Each one has its own screen and its own backup files, named after `id`. */
+enum class Category(val id: String, val title: String, val icon: Int) {
+    WIFI("wifi", "Wi-Fi passwords", R.drawable.ic_wifi),
+    MESSAGES("messages", "Messages (SMS)", R.drawable.ic_message),
+    CALLS("calls", "Call logs", R.drawable.ic_call),
+    CONTACTS("contacts", "Contacts", R.drawable.ic_contact),
+}
+
 data class Options(
     val apk: Boolean = true,
     val data: Boolean = true,
@@ -24,7 +32,7 @@ data class Options(
         (if (external) 4 else 0) or (if (skipCache) 8 else 0)
 }
 
-/** One file: `<name>@<yyyyMMdd-HHmmss>.rv`, where name is "phone" or a package. */
+/** One file: `<name>@<yyyyMMdd-HHmmss>.rv`, where name is a category id or a package. */
 data class Backup(val name: String, val time: String, val uri: Uri)
 
 class Backups(private val context: Context, private val tree: Uri) {

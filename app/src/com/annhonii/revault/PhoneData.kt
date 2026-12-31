@@ -17,7 +17,7 @@ import android.provider.Telephony
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Wi-Fi, SMS, call log and contacts as one JSON document. */
+/** Wi-Fi, SMS, call log and contacts, each backed up on its own as a JSON array. */
 class PhoneData(private val context: Context) {
     private val resolver = context.contentResolver
     private val wifi = context.getSystemService(WifiManager::class.java)!!
@@ -26,26 +26,28 @@ class PhoneData(private val context: Context) {
     private val callColumns = arrayOf(CallLog.Calls.NUMBER, CallLog.Calls.DATE,
         CallLog.Calls.DURATION, CallLog.Calls.TYPE, CallLog.Calls.NEW)
 
-    fun export(): JSONObject = JSONObject()
-        .put("wifi", exportWifi())
-        .put("sms", rows(Telephony.Sms.CONTENT_URI, smsColumns))
-        .put("calls", rows(CallLog.Calls.CONTENT_URI, callColumns))
-        .put("contacts", exportContacts())
+    fun export(category: Category): JSONArray = when (category) {
+        Category.WIFI -> exportWifi()
+        Category.MESSAGES -> rows(Telephony.Sms.CONTENT_URI, smsColumns)
+        Category.CALLS -> rows(CallLog.Calls.CONTENT_URI, callColumns)
+        Category.CONTACTS -> exportContacts()
+    }
 
-    fun restore(json: JSONObject): String {
-        val wifiCount = restoreWifi(json.getJSONArray("wifi"))
-        val calls = insertMissing(CallLog.Calls.CONTENT_URI, json.getJSONArray("calls"),
+    /** Returns how many entries were added; existing ones are skipped. */
+    fun restore(category: Category, items: JSONArray): Int = when (category) {
+        Category.WIFI -> restoreWifi(items)
+        Category.CALLS -> insertMissing(CallLog.Calls.CONTENT_URI, items,
             arrayOf(CallLog.Calls.NUMBER, CallLog.Calls.DATE))
-        val contacts = restoreContacts(json.getJSONArray("contacts"))
-        // Only the default SMS app may write SMS; grant the app-op just for this step.
-        setSmsWrite(AppOpsManager.MODE_ALLOWED)
-        val sms = try {
-            insertMissing(Telephony.Sms.CONTENT_URI, json.getJSONArray("sms"),
-                arrayOf("address", "date", "body"))
-        } finally {
-            setSmsWrite(AppOpsManager.MODE_DEFAULT)
+        Category.CONTACTS -> restoreContacts(items)
+        Category.MESSAGES -> {
+            // Only the default SMS app may write SMS; grant the app-op just for this step.
+            setSmsWrite(AppOpsManager.MODE_ALLOWED)
+            try {
+                insertMissing(Telephony.Sms.CONTENT_URI, items, arrayOf("address", "date", "body"))
+            } finally {
+                setSmsWrite(AppOpsManager.MODE_DEFAULT)
+            }
         }
-        return "Restored: $wifiCount Wi-Fi, $sms SMS, $calls calls, $contacts contacts"
     }
 
     private fun setSmsWrite(mode: Int) {

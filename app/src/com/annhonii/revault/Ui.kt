@@ -5,18 +5,31 @@ package com.annhonii.revault
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
@@ -34,57 +47,63 @@ fun ReVaultTheme(content: @Composable () -> Unit) {
     MaterialTheme(colorScheme = colors, content = content)
 }
 
-private const val PHONE = "phone"
-
 private fun pretty(time: String): String = runCatching {
     SimpleDateFormat("d MMM yyyy, HH:mm", Locale.getDefault())
         .format(SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).parse(time)!!)
 }.getOrDefault(time)
 
+private const val APPS = "apps"
+
+/** Home with one card per kind of data; each opens its own screen. */
 @Composable
 fun HomeScreen(app: MainActivity, pickFolder: () -> Unit) {
-    var restoring by rememberSaveable { mutableStateOf(false) }
-    var sheet by rememberSaveable { mutableStateOf(false) }
-    var selected by remember { mutableStateOf(emptySet<String>()) }
-    val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
-
-    fun toggle(key: String) {
-        selected = if (key in selected) selected - key else selected + key
+    var screen by rememberSaveable { mutableStateOf("") }
+    BackHandler(enabled = screen.isNotEmpty()) { screen = "" }
+    AnimatedContent(
+        targetState = screen,
+        transitionSpec = {
+            val forward = targetState.isNotEmpty()
+            (slideInHorizontally { if (forward) it else -it } + fadeIn()) togetherWith
+                (slideOutHorizontally { if (forward) -it else it } + fadeOut())
+        },
+        label = "screen",
+    ) { current ->
+        val category = Category.values().find { it.id == current }
+        when {
+            category != null -> CategoryScreen(app, category, pickFolder) { screen = "" }
+            current == APPS -> AppsScreen(app, pickFolder) { screen = "" }
+            else -> Overview(app, pickFolder) { screen = it }
+        }
     }
+}
 
+@Composable
+private fun Page(
+    app: MainActivity,
+    title: String,
+    onBack: (() -> Unit)?,
+    pickFolder: () -> Unit,
+    bottom: @Composable () -> Unit = {},
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     Scaffold(
         modifier = Modifier.nestedScroll(scroll.nestedScrollConnection),
         topBar = {
             LargeTopAppBar(
-                title = { Text("ReVault") },
+                title = { Text(title) },
+                navigationIcon = {
+                    if (onBack != null) IconButton(onClick = onBack) {
+                        Icon(painterResource(R.drawable.ic_back), "Back")
+                    }
+                },
                 actions = { TextButton(onClick = pickFolder) { Text("Folder") } },
                 scrollBehavior = scroll,
             )
         },
-        bottomBar = {
-            Button(
-                onClick = { if (app.folder == null) pickFolder() else sheet = true },
-                enabled = !app.busy && (app.folder == null || selected.isNotEmpty()),
-                modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(16.dp).height(56.dp),
-            ) {
-                Text(when {
-                    app.folder == null -> "Choose backup folder"
-                    restoring -> "Restore (${selected.size})"
-                    else -> "Back up (${selected.size})"
-                })
-            }
-        },
+        bottomBar = bottom,
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxSize()) {
-            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-                listOf("Backup", "Restore").forEachIndexed { i, label ->
-                    SegmentedButton(
-                        selected = restoring == (i == 1),
-                        onClick = { restoring = i == 1; selected = emptySet() },
-                        shape = SegmentedButtonDefaults.itemShape(i, 2),
-                    ) { Text(label) }
-                }
-            }
             AnimatedVisibility(app.busy || app.log.isNotEmpty()) {
                 Card(Modifier.fillMaxWidth().padding(16.dp).animateContentSize()) {
                     Column(Modifier.padding(16.dp)) {
@@ -93,42 +112,161 @@ fun HomeScreen(app: MainActivity, pickFolder: () -> Unit) {
                     }
                 }
             }
-            AnimatedContent(restoring, label = "tab") { restore ->
-                LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 8.dp)) {
-                    if (restore) {
-                        items(app.backups, key = { it.uri.toString() }) { item ->
-                            val key = item.uri.toString()
-                            Row2(if (item.name == PHONE) "Phone data" else item.name, pretty(item.time),
-                                key in selected, Modifier.animateItem()) { toggle(key) }
-                        }
-                    } else {
-                        item(key = PHONE) {
-                            Row2("Phone data", "Wi-Fi, SMS, call log, contacts", PHONE in selected,
-                                Modifier.animateItem()) { toggle(PHONE) }
-                            HorizontalDivider()
-                        }
-                        items(app.apps, key = { it.pkg }) { entry ->
-                            Row2(entry.label, entry.pkg, entry.pkg in selected, Modifier.animateItem()) {
-                                toggle(entry.pkg)
-                            }
-                        }
-                    }
+            content()
+        }
+    }
+}
+
+@Composable
+private fun Overview(app: MainActivity, pickFolder: () -> Unit, open: (String) -> Unit) {
+    Page(app, "ReVault", onBack = null, pickFolder = pickFolder) {
+        LazyColumn(
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            items(Category.values().toList()) { category ->
+                val last = app.backups.filter { it.name == category.id }.maxByOrNull { it.time }
+                SectionCard(category.title, last?.let { "Last backup: " + pretty(it.time) } ?: "No backup yet",
+                    category.icon) { open(category.id) }
+            }
+            item {
+                SectionCard("Apps", "${app.apps.size} installed", R.drawable.ic_apps) { open(APPS) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SectionCard(title: String, subtitle: String, icon: Int, onClick: () -> Unit) {
+    ElevatedCard(onClick = onClick, shape = MaterialTheme.shapes.extraLarge) {
+        ListItem(
+            headlineContent = { Text(title) },
+            supportingContent = { Text(subtitle) },
+            leadingContent = {
+                Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer) {
+                    Icon(painterResource(icon), null, Modifier.padding(12.dp),
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                }
+            },
+            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+            modifier = Modifier.padding(vertical = 8.dp),
+        )
+    }
+}
+
+@Composable
+private fun CategoryScreen(app: MainActivity, category: Category, pickFolder: () -> Unit, back: () -> Unit) {
+    var backingUp by remember { mutableStateOf(false) }
+    var restoring by remember { mutableStateOf<Backup?>(null) }
+    val history = app.backups.filter { it.name == category.id }
+
+    Page(app, category.title, back, pickFolder, bottom = {
+        BigButton(if (app.folder == null) "Choose backup folder" else "Back up now", !app.busy) {
+            if (app.folder == null) pickFolder() else backingUp = true
+        }
+    }) {
+        if (history.isEmpty()) {
+            Text("No backup yet.", Modifier.padding(24.dp))
+        }
+        LazyColumn {
+            items(history, key = { it.uri.toString() }) { item ->
+                ListItem(
+                    headlineContent = { Text(pretty(item.time)) },
+                    trailingContent = {
+                        FilledTonalButton(onClick = { restoring = item }, enabled = !app.busy) { Text("Restore") }
+                    },
+                    modifier = Modifier.animateItem(),
+                )
+            }
+        }
+    }
+
+    if (backingUp) {
+        OptionsSheet(restoring = false, isApps = false, onDismiss = { backingUp = false }) {
+            backingUp = false
+            app.backup(category, it)
+        }
+    }
+    restoring?.let { item ->
+        OptionsSheet(restoring = true, isApps = false, onDismiss = { restoring = null }) {
+            restoring = null
+            app.restore(listOf(item), it.passphrase)
+        }
+    }
+}
+
+@Composable
+private fun AppsScreen(app: MainActivity, pickFolder: () -> Unit, back: () -> Unit) {
+    var restoring by rememberSaveable { mutableStateOf(false) }
+    var sheet by remember { mutableStateOf(false) }
+    var selected by remember { mutableStateOf(emptySet<String>()) }
+    var query by rememberSaveable { mutableStateOf("") }
+
+    val installed = app.apps.filter { it.label.contains(query, true) || it.pkg.contains(query, true) }
+    val saved = app.backups.filter { item ->
+        Category.values().none { it.id == item.name } && item.name.contains(query, true)
+    }
+    val visible = if (restoring) saved.map { it.uri.toString() } else installed.map { it.pkg }
+
+    fun toggle(key: String) {
+        selected = if (key in selected) selected - key else selected + key
+    }
+
+    Page(app, "Apps", back, pickFolder, bottom = {
+        val label = when {
+            app.folder == null -> "Choose backup folder"
+            restoring -> "Restore (${selected.size})"
+            else -> "Back up (${selected.size})"
+        }
+        BigButton(label, !app.busy && (app.folder == null || selected.isNotEmpty())) {
+            if (app.folder == null) pickFolder() else sheet = true
+        }
+    }) {
+        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+            listOf("Backup", "Restore").forEachIndexed { i, label ->
+                SegmentedButton(
+                    selected = restoring == (i == 1),
+                    onClick = { restoring = i == 1; selected = emptySet() },
+                    shape = SegmentedButtonDefaults.itemShape(i, 2),
+                ) { Text(label) }
+            }
+        }
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            label = { Text("Search apps") },
+            singleLine = true,
+            shape = CircleShape,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        )
+        TextButton(
+            onClick = { selected = if (selected.containsAll(visible)) emptySet() else visible.toSet() },
+            modifier = Modifier.padding(horizontal = 8.dp),
+        ) { Text("Select all / none") }
+        LazyColumn(Modifier.fillMaxSize()) {
+            if (restoring) {
+                items(saved, key = { it.uri.toString() }) { item ->
+                    val key = item.uri.toString()
+                    val label = app.apps.find { it.pkg == item.name }?.label ?: item.name
+                    AppRow(item.name, label, pretty(item.time), key in selected,
+                        Modifier.animateItem()) { toggle(key) }
+                }
+            } else {
+                items(installed, key = { it.pkg }) { entry ->
+                    AppRow(entry.pkg, entry.label, entry.pkg, entry.pkg in selected,
+                        Modifier.animateItem()) { toggle(entry.pkg) }
                 }
             }
         }
     }
 
     if (sheet) {
-        OptionsSheet(
-            restoring = restoring,
-            hasApps = selected.any { it != PHONE },
-            onDismiss = { sheet = false },
-        ) { options ->
+        OptionsSheet(restoring = restoring, isApps = true, onDismiss = { sheet = false }) { options ->
             sheet = false
             if (restoring) {
                 app.restore(app.backups.filter { it.uri.toString() in selected }, options.passphrase)
             } else {
-                app.backup(PHONE in selected, selected.filter { it != PHONE }, options)
+                app.backupApps(selected.toList(), options)
             }
             selected = emptySet()
         }
@@ -136,23 +274,48 @@ fun HomeScreen(app: MainActivity, pickFolder: () -> Unit) {
 }
 
 @Composable
-private fun Row2(title: String, subtitle: String, checked: Boolean, modifier: Modifier, onClick: () -> Unit) {
+private fun AppRow(pkg: String, title: String, subtitle: String, checked: Boolean, modifier: Modifier,
+                   onClick: () -> Unit) {
+    val context = LocalContext.current
+    // Not installed (restore list): falls back to the generic apps icon.
+    val icon = remember(pkg) {
+        runCatching {
+            val drawable = context.packageManager.getApplicationIcon(pkg)
+            val bitmap = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888)
+            drawable.setBounds(0, 0, 96, 96)
+            drawable.draw(Canvas(bitmap))
+            bitmap.asImageBitmap()
+        }.getOrNull()
+    }
     ListItem(
         headlineContent = { Text(title) },
         supportingContent = { Text(subtitle) },
+        leadingContent = {
+            if (icon != null) Image(icon, null, Modifier.size(40.dp))
+            else Icon(painterResource(R.drawable.ic_apps), null, Modifier.size(40.dp))
+        },
         trailingContent = { Checkbox(checked = checked, onCheckedChange = null) },
         modifier = modifier.clickable(onClick = onClick),
     )
 }
 
 @Composable
-private fun OptionsSheet(restoring: Boolean, hasApps: Boolean, onDismiss: () -> Unit, onStart: (Options) -> Unit) {
+private fun BigButton(label: String, enabled: Boolean, onClick: () -> Unit) {
+    Button(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(16.dp).height(56.dp),
+    ) { Text(label) }
+}
+
+@Composable
+private fun OptionsSheet(restoring: Boolean, isApps: Boolean, onDismiss: () -> Unit, onStart: (Options) -> Unit) {
     var options by remember { mutableStateOf(Options()) }
     var confirm by remember { mutableStateOf("") }
     var keep by remember { mutableStateOf("") }
     var visible by remember { mutableStateOf(false) }
     val pass = options.passphrase
-    val showIncludes = !restoring && hasApps
+    val showIncludes = !restoring && isApps
     val nothing = showIncludes && !(options.apk || options.data || options.protectedData || options.external)
     val valid = restoring || (!nothing && (pass.isEmpty() || (pass.length >= 8 && pass == confirm)))
 
@@ -196,7 +359,7 @@ private fun OptionsSheet(restoring: Boolean, hasApps: Boolean, onDismiss: () -> 
                     Secret("Confirm passphrase (min 8)", confirm, visible, { visible = !visible }) { confirm = it }
                 }
                 AnimatedVisibility(pass.isEmpty()) {
-                    Text("Without a passphrase, Wi-Fi passwords and app data are saved unencrypted.",
+                    Text("Without a passphrase this backup is saved unencrypted.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                 }
                 Text("Backup history", style = MaterialTheme.typography.titleLarge)
