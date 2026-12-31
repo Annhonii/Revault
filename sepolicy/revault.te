@@ -1,3 +1,7 @@
 # ReVault app (platform signed) <-> revaultd (runs in the installd domain)
 allow installd self:unix_stream_socket create_stream_socket_perms;
 allow platform_app installd:unix_stream_socket connectto;
+
+# Android/data and Android/obb
+allow installd media_rw_data_file:dir { create_dir_perms relabelfrom relabelto };
+allow installd media_rw_data_file:file { create_file_perms relabelfrom relabelto };

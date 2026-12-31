@@ -9,13 +9,16 @@ use std::os::android::net::SocketAddrExt;
 #[cfg(target_os = "linux")]
 use std::os::linux::net::SocketAddrExt;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{lchown, MetadataExt};
+use std::os::unix::fs::{lchown, MetadataExt, PermissionsExt};
 use std::os::unix::io::AsRawFd;
 use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 
 const SOCKET: &str = "revaultd";
 const CLIENT: &str = "com.annhonii.revault";
+// AIDs that own Android/data and Android/obb
+const EXT_DATA_GID: u32 = 1078;
+const EXT_OBB_GID: u32 = 1079;
 const XATTR: &[u8] = b"security.selinux\0";
 
 #[repr(C)]
@@ -86,11 +89,14 @@ fn data_roots(pkg: &str) -> Vec<PathBuf> {
     vec![
         PathBuf::from(format!("/data/user/0/{pkg}")),
         PathBuf::from(format!("/data/user_de/0/{pkg}")),
+        PathBuf::from(format!("/data/media/0/Android/data/{pkg}")),
+        PathBuf::from(format!("/data/media/0/Android/obb/{pkg}")),
     ]
 }
 
 struct Owner {
     uid: u32,
+    gid: u32,
     cache_gid: u32,
     label: Vec<u8>,
 }
@@ -102,19 +108,38 @@ fn owner_of(root: &Path) -> io::Result<Owner> {
         return Err(err("system uid apps are not supported"));
     }
     let cache_gid = fs::symlink_metadata(root.join("cache")).map(|m| m.gid()).unwrap_or(uid);
-    Ok(Owner { uid, cache_gid, label: label_of(root)? })
+    Ok(Owner { uid, gid: uid, cache_gid, label: label_of(root)? })
+}
+
+/// A fresh install has no Android/data or obb dir yet, so create it.
+fn external_owner(root: &Path, uid: u32, gid: u32) -> io::Result<Owner> {
+    let parent = root.parent().ok_or_else(|| err("bad path"))?;
+    let label = label_of(parent)?;
+    if !root.is_dir() {
+        fs::create_dir(root)?;
+        lchown(root, Some(uid), Some(gid))?;
+        set_label(root, &label)?;
+        fs::set_permissions(root, fs::Permissions::from_mode(0o2770))?;
+    }
+    Ok(Owner { uid, gid, cache_gid: gid, label })
 }
 
 fn restore(pkg: &str, input: &mut impl io::Read) -> io::Result<()> {
     let roots = data_roots(pkg);
-    let owners: Vec<Option<Owner>> = roots
-        .iter()
-        .map(|r| if r.is_dir() { owner_of(r).map(Some) } else { Ok(None) })
-        .collect::<io::Result<_>>()?;
+    let uid = owner_of(&roots[0])?.uid;
+    let mut owners = Vec::new();
+    for (i, root) in roots.iter().enumerate() {
+        owners.push(match i {
+            2 => Some(external_owner(root, uid, EXT_DATA_GID)?),
+            3 => Some(external_owner(root, uid, EXT_OBB_GID)?),
+            _ if root.is_dir() => Some(owner_of(root)?),
+            _ => None,
+        });
+    }
     archive::unpack(&roots, input, &|i, rel, path| {
         let o = owners[i].as_ref().ok_or_else(|| err("app not installed"))?;
         let cache = rel.starts_with("cache") || rel.starts_with("code_cache");
-        lchown(path, Some(o.uid), Some(if cache { o.cache_gid } else { o.uid }))?;
+        lchown(path, Some(o.uid), Some(if cache { o.cache_gid } else { o.gid }))?;
         set_label(path, &o.label)
     })
 }
