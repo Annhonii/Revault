@@ -35,13 +35,14 @@ extern "C" {
 }
 
 fn err(msg: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::Other, msg.to_string())
+    io::Error::other(msg)
 }
 
 fn peer_uid(s: &UnixStream) -> io::Result<u32> {
     let mut c = Ucred { pid: 0, uid: u32::MAX, gid: 0 };
     let mut len = std::mem::size_of::<Ucred>() as u32;
     // SOL_SOCKET = 1, SO_PEERCRED = 17 (arm64 and x86_64)
+    // SAFETY: the fd is open, and `c` and `len` are valid for writes of the size passed in `len`.
     let r = unsafe { getsockopt(s.as_raw_fd(), 1, 17, &mut c as *mut _ as *mut c_void, &mut len) };
     if r == 0 {
         Ok(c.uid)
@@ -57,6 +58,7 @@ fn cpath(p: &Path) -> io::Result<CString> {
 fn label_of(p: &Path) -> io::Result<Vec<u8>> {
     let p = cpath(p)?;
     let mut buf = vec![0u8; 256];
+    // SAFETY: both strings are NUL-terminated and `buf` is writable for `buf.len()` bytes.
     let n = unsafe { lgetxattr(p.as_ptr(), XATTR.as_ptr().cast(), buf.as_mut_ptr().cast(), buf.len()) };
     if n < 0 {
         return Err(io::Error::last_os_error());
@@ -67,6 +69,7 @@ fn label_of(p: &Path) -> io::Result<Vec<u8>> {
 
 fn set_label(p: &Path, label: &[u8]) -> io::Result<()> {
     let p = cpath(p)?;
+    // SAFETY: both strings are NUL-terminated and `label` is readable for `label.len()` bytes.
     let r = unsafe { lsetxattr(p.as_ptr(), XATTR.as_ptr().cast(), label.as_ptr().cast(), label.len(), 0) };
     if r == 0 {
         Ok(())
