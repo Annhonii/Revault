@@ -1,0 +1,3 @@
+# ReVault app (platform signed) <-> revaultd (runs in the installd domain)
+allow installd self:unix_stream_socket create_stream_socket_perms;
+allow platform_app installd:unix_stream_socket connectto;

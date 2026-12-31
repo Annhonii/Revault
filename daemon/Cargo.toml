@@ -1,0 +1,7 @@
+# Only for host tests (`cargo test`). The ROM builds with Android.bp.
+[package]
+name = "revaultd"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]

@@ -1,0 +1,110 @@
+package com.annhonii.revault
+
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.io.InputStream
+import java.io.OutputStream
+import java.security.SecureRandom
+import javax.crypto.Cipher
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.PBEKeySpec
+import javax.crypto.spec.SecretKeySpec
+
+/** AES-256-GCM in 64 KiB frames, so large backups never sit fully in memory. */
+object Crypto {
+    private const val CHUNK = 64 * 1024
+    private val MAGIC = "RVLT1".toByteArray()
+
+    private fun key(pass: CharArray, salt: ByteArray) = SecretKeySpec(
+        SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+            .generateSecret(PBEKeySpec(pass, salt, 310_000, 256)).encoded, "AES")
+
+    private fun cipher(mode: Int, key: SecretKeySpec, n: Long, last: Boolean): Cipher {
+        val iv = java.nio.ByteBuffer.allocate(12).putLong(n).putInt(if (last) 1 else 0).array()
+        return Cipher.getInstance("AES/GCM/NoPadding").apply { init(mode, key, GCMParameterSpec(128, iv)) }
+    }
+
+    fun encrypt(out: OutputStream, pass: CharArray): OutputStream {
+        val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
+        val data = DataOutputStream(out)
+        data.write(MAGIC)
+        data.write(salt)
+        val key = key(pass, salt)
+        return object : OutputStream() {
+            private val buf = ByteArray(CHUNK)
+            private var len = 0
+            private var n = 0L
+            private var closed = false
+
+            private fun frame(last: Boolean) {
+                val enc = cipher(Cipher.ENCRYPT_MODE, key, n++, last).doFinal(buf, 0, len)
+                data.writeBoolean(last)
+                data.writeInt(enc.size)
+                data.write(enc)
+                len = 0
+            }
+
+            override fun write(b: Int) = write(byteArrayOf(b.toByte()), 0, 1)
+
+            override fun write(b: ByteArray, off: Int, count: Int) {
+                var done = 0
+                while (done < count) {
+                    if (len == CHUNK) frame(false)
+                    val k = minOf(count - done, CHUNK - len)
+                    System.arraycopy(b, off + done, buf, len, k)
+                    len += k
+                    done += k
+                }
+            }
+
+            override fun close() {
+                if (closed) return
+                closed = true
+                frame(true)
+                data.close()
+            }
+        }
+    }
+
+    /** Throws on a wrong password, tampering or a truncated file. */
+    fun decrypt(src: InputStream, pass: CharArray): InputStream {
+        val data = DataInputStream(src)
+        val magic = ByteArray(MAGIC.size).also { data.readFully(it) }
+        require(magic.contentEquals(MAGIC)) { "Not a ReVault backup" }
+        val salt = ByteArray(16).also { data.readFully(it) }
+        val key = key(pass, salt)
+        return object : InputStream() {
+            private var buf = ByteArray(0)
+            private var pos = 0
+            private var n = 0L
+            private var last = false
+
+            private fun fill(): Boolean {
+                while (pos == buf.size) {
+                    if (last) return false
+                    last = data.readBoolean()
+                    val size = data.readInt()
+                    require(size in 16..CHUNK + 16) { "Corrupt backup" }
+                    val enc = ByteArray(size).also { data.readFully(it) }
+                    buf = cipher(Cipher.DECRYPT_MODE, key, n++, last).doFinal(enc)
+                    pos = 0
+                }
+                return true
+            }
+
+            override fun read(): Int = if (fill()) buf[pos++].toInt() and 0xff else -1
+
+            override fun read(b: ByteArray, off: Int, count: Int): Int {
+                if (count == 0) return 0
+                if (!fill()) return -1
+                val k = minOf(count, buf.size - pos)
+                System.arraycopy(buf, pos, b, off, k)
+                pos += k
+                return k
+            }
+
+            override fun close() = data.close()
+        }
+    }
+}

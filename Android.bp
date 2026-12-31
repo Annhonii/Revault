@@ -1,0 +1,36 @@
+android_app {
+    name: "ReVault",
+    srcs: ["app/src/**/*.kt"],
+    manifest: "app/AndroidManifest.xml",
+    resource_dirs: [],
+    platform_apis: true,
+    certificate: "platform",
+    privileged: true,
+    system_ext_specific: true,
+    optimize: {
+        enabled: false,
+    },
+}
+
+rust_binary {
+    name: "revaultd",
+    crate_name: "revaultd",
+    srcs: ["daemon/src/main.rs"],
+    edition: "2021",
+    system_ext_specific: true,
+    init_rc: ["daemon/revaultd.rc"],
+}
+
+prebuilt_etc {
+    name: "privapp-permissions-revault.xml",
+    src: "permissions/privapp-permissions-revault.xml",
+    sub_dir: "permissions",
+    system_ext_specific: true,
+}
+
+prebuilt_etc {
+    name: "default-permissions-revault.xml",
+    src: "permissions/default-permissions-revault.xml",
+    sub_dir: "default-permissions",
+    system_ext_specific: true,
+}

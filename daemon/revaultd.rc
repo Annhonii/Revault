@@ -1,0 +1,5 @@
+# Not "critical": a crash never reboots the phone.
+service revaultd /system_ext/bin/revaultd
+    class late_start
+    user root
+    group root
