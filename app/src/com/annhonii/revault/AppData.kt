@@ -6,6 +6,10 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
+import android.content.pm.PermissionInfo
+import android.os.Process
 import android.content.pm.PackageInstaller
 import android.net.LocalSocket
 import android.net.LocalSocketAddress
@@ -20,11 +24,15 @@ import java.util.concurrent.TimeUnit
 /** One app = its APKs followed by the daemon's data stream. */
 class AppData(private val context: Context) {
 
-    fun backup(pkg: String, out: OutputStream) {
+    fun backup(pkg: String, out: OutputStream, options: Options) {
         val info = context.packageManager.getApplicationInfo(pkg, 0)
-        val apks = listOf(info.sourceDir) + (info.splitSourceDirs?.toList() ?: emptyList())
+        val apks = if (!options.apk) emptyList()
+            else listOf(info.sourceDir) + (info.splitSourceDirs?.toList() ?: emptyList())
         stop(pkg)
         val data = DataOutputStream(out)
+        val granted = grantedPermissions(pkg)
+        data.writeInt(granted.size)
+        granted.forEach(data::writeUTF)
         data.writeInt(apks.size)
         for (path in apks) {
             val file = File(path)
@@ -32,7 +40,7 @@ class AppData(private val context: Context) {
             data.writeLong(file.length())
             file.inputStream().use { it.copyTo(data) }
         }
-        request("BACKUP", pkg) { socket ->
+        request("BACKUP $pkg ${options.flags}") { socket ->
             copyWithoutTrailer(socket.inputStream, data)
         }
         data.flush()
@@ -40,13 +48,35 @@ class AppData(private val context: Context) {
 
     fun restore(pkg: String, src: InputStream) {
         val data = DataInputStream(src)
-        install(pkg, data)
+        val granted = List(data.readInt()) { data.readUTF() }
+        val apkCount = data.readInt()
+        if (apkCount > 0) install(pkg, data, apkCount)
+        // Fails here with a clear error if the APK was left out and the app is not installed.
+        context.packageManager.getApplicationInfo(pkg, 0)
         stop(pkg)
-        request("RESTORE", pkg) { socket ->
+        request("RESTORE $pkg") { socket ->
             data.copyTo(socket.outputStream)
             socket.outputStream.flush()
             val reply = readLine(socket.inputStream)
             check(reply == "OK") { reply }
+        }
+        // Permissions the target ROM no longer has are skipped.
+        for (permission in granted) {
+            runCatching {
+                context.packageManager.grantRuntimePermission(pkg, permission, Process.myUserHandle())
+            }
+        }
+    }
+
+    private fun grantedPermissions(pkg: String): List<String> {
+        val pm = context.packageManager
+        val info = pm.getPackageInfo(pkg, PackageManager.GET_PERMISSIONS)
+        val names = info.requestedPermissions ?: return emptyList()
+        val flags = info.requestedPermissionsFlags ?: return emptyList()
+        return names.filterIndexed { i, name ->
+            flags[i] and PackageInfo.REQUESTED_PERMISSION_GRANTED != 0 &&
+                runCatching { pm.getPermissionInfo(name, 0).protection == PermissionInfo.PROTECTION_DANGEROUS }
+                    .getOrDefault(false)
         }
     }
 
@@ -69,10 +99,10 @@ class AppData(private val context: Context) {
         context.getSystemService(ActivityManager::class.java)!!.forceStopPackage(pkg)
     }
 
-    private fun request(command: String, pkg: String, body: (LocalSocket) -> Unit) {
+    private fun request(command: String, body: (LocalSocket) -> Unit) {
         LocalSocket().use { socket ->
             socket.connect(LocalSocketAddress("revaultd", LocalSocketAddress.Namespace.ABSTRACT))
-            socket.outputStream.write("$command $pkg\n".toByteArray())
+            socket.outputStream.write("$command\n".toByteArray())
             socket.outputStream.flush()
             val reply = readLine(socket.inputStream)
             check(reply == "OK") { "revaultd: $reply" }
@@ -89,7 +119,7 @@ class AppData(private val context: Context) {
         }
     }
 
-    private fun install(pkg: String, data: DataInputStream) {
+    private fun install(pkg: String, data: DataInputStream, apkCount: Int) {
         val installer = context.packageManager.packageInstaller
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
         params.setAppPackageName(pkg)
@@ -102,7 +132,7 @@ class AppData(private val context: Context) {
         context.registerReceiver(receiver, IntentFilter(action), Context.RECEIVER_NOT_EXPORTED)
         try {
             installer.openSession(id).use { session ->
-                repeat(data.readInt()) {
+                repeat(apkCount) {
                     val name = data.readUTF()
                     var left = data.readLong()
                     session.openWrite(name, 0, left).use { out ->

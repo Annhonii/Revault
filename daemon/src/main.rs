@@ -153,7 +153,10 @@ fn handle(stream: UnixStream) -> io::Result<()> {
     let mut writer = BufWriter::new(stream);
     let mut line = String::new();
     io::Read::take(&mut reader, 256).read_line(&mut line)?;
-    let (cmd, pkg) = line.trim_end().split_once(' ').ok_or_else(|| err("bad request"))?;
+    // "BACKUP <pkg> <flags>" or "RESTORE <pkg>"
+    let mut parts = line.split_whitespace();
+    let (cmd, pkg) = parts.next().zip(parts.next()).ok_or_else(|| err("bad request"))?;
+    let flags: u8 = parts.next().and_then(|f| f.parse().ok()).unwrap_or(0);
     if !valid_package(pkg) {
         writer.write_all(b"ERR bad package\n")?;
         return writer.flush();
@@ -163,7 +166,9 @@ fn handle(stream: UnixStream) -> io::Result<()> {
     match cmd {
         // The trailing OK tells the app the archive is complete; a failed pack never sends it.
         "BACKUP" => {
-            archive::pack(&data_roots(pkg), &mut writer)?;
+            // flags: 1 app data, 2 protected data, 4 external files, 8 skip cache
+            let mask = (flags & 3) | if flags & 4 != 0 { 0b1100 } else { 0 };
+            archive::pack(&data_roots(pkg), mask, flags & 8 != 0, &mut writer)?;
             writer.write_all(b"OK\n")?;
             writer.flush()
         }

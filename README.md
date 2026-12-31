@@ -17,6 +17,12 @@ The device tree is not touched. Run it again after a `repo sync` that resets `ve
 Build the other ROM with ReVault too, then restore from the same folder with the same password.
 Restore onto the same or a newer Android version.
 
+## UI and options
+
+Material 3 (Compose) with wallpaper (Monet) colours. Per backup: APK, app data, protected data,
+external files, skip cache, optional passphrase, versions to keep. Granted runtime permissions
+are restored automatically. Without a passphrase, Wi-Fi passwords and app data are stored readable.
+
 ## Parts
 
 - `app/` Kotlin UI, platform signed, privileged, `system_ext`

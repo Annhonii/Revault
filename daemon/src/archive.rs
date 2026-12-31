@@ -10,11 +10,12 @@ fn bad(msg: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, msg.to_string())
 }
 
-/// Writes every directory and regular file under each root. Symlinks and sockets are skipped.
-pub fn pack<W: Write>(roots: &[PathBuf], out: &mut W) -> io::Result<()> {
+/// Writes every directory and regular file under each selected root (bit i of `mask`).
+/// Symlinks and sockets are skipped. `skip_cache` keeps cache dirs but not their contents.
+pub fn pack<W: Write>(roots: &[PathBuf], mask: u8, skip_cache: bool, out: &mut W) -> io::Result<()> {
     for (i, root) in roots.iter().enumerate() {
-        if root.is_dir() {
-            walk(i as u8, root, Path::new(""), out)?;
+        if mask & (1 << i) != 0 && root.is_dir() {
+            walk(i as u8, root, Path::new(""), skip_cache, out)?;
         }
     }
     out.write_all(b"E")?;
@@ -30,18 +31,21 @@ fn header<W: Write>(out: &mut W, kind: u8, root: u8, rel: &Path, mode: u32) -> i
     out.write_all(&mode.to_be_bytes())
 }
 
-fn walk<W: Write>(i: u8, root: &Path, rel: &Path, out: &mut W) -> io::Result<()> {
+fn walk<W: Write>(i: u8, root: &Path, rel: &Path, skip_cache: bool, out: &mut W) -> io::Result<()> {
     let full = root.join(rel);
     let meta = fs::symlink_metadata(&full)?;
     let mode = meta.permissions().mode() & 0o7777;
     if meta.is_dir() {
         header(out, b'D', i, rel, mode)?;
+        if skip_cache && (rel == Path::new("cache") || rel == Path::new("code_cache")) {
+            return Ok(());
+        }
         for entry in fs::read_dir(&full)? {
             let name = entry?.file_name();
             if rel.as_os_str().is_empty() && name == STAGE {
                 continue;
             }
-            walk(i, root, &rel.join(name), out)?;
+            walk(i, root, &rel.join(name), skip_cache, out)?;
         }
     } else if meta.is_file() {
         header(out, b'F', i, rel, mode)?;
@@ -188,7 +192,7 @@ mod tests {
         fs::write(a.join("files/x"), b"hello").unwrap();
         fs::write(b.join("old"), b"old").unwrap();
         let mut buf = Vec::new();
-        pack(&[a], &mut buf).unwrap();
+        pack(&[a], 1, false, &mut buf).unwrap();
         unpack(&[b.clone()], &mut &buf[..], &no_fix).unwrap();
         assert_eq!(fs::read(b.join("files/x")).unwrap(), b"hello");
         assert!(!b.join("old").exists() && !b.join(STAGE).exists());
@@ -200,10 +204,24 @@ mod tests {
         fs::write(a.join("new"), b"new").unwrap();
         fs::write(b.join("old"), b"old").unwrap();
         let mut buf = Vec::new();
-        pack(&[a], &mut buf).unwrap();
+        pack(&[a], 1, false, &mut buf).unwrap();
         buf.pop();
         assert!(unpack(&[b.clone()], &mut &buf[..], &no_fix).is_err());
         assert!(b.join("old").exists() && !b.join(STAGE).exists());
+    }
+
+    #[test]
+    fn skip_cache_and_mask() {
+        let (a, b, c) = (tmp("csrc"), tmp("cother"), tmp("cdst"));
+        fs::create_dir(a.join("cache")).unwrap();
+        fs::write(a.join("cache/junk"), b"x").unwrap();
+        fs::write(b.join("unselected"), b"x").unwrap();
+        let mut buf = Vec::new();
+        pack(&[a, b], 1, true, &mut buf).unwrap();
+        let other = tmp("cdst2");
+        unpack(&[c.clone(), other.clone()], &mut &buf[..], &no_fix).unwrap();
+        assert!(c.join("cache").is_dir() && !c.join("cache/junk").exists());
+        assert!(!other.join("unselected").exists());
     }
 
     #[test]

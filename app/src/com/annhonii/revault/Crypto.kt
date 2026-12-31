@@ -11,10 +11,11 @@ import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
 
-/** AES-256-GCM in 64 KiB frames, so large backups never sit fully in memory. */
+/** Optional AES-256-GCM in 64 KiB frames (empty passphrase = not encrypted), so large backups never sit fully in memory. */
 object Crypto {
     private const val CHUNK = 64 * 1024
     private val MAGIC = "RVLT1".toByteArray()
+    private val PLAIN = "RVLT0".toByteArray()
 
     private fun key(pass: CharArray, salt: ByteArray) = SecretKeySpec(
         SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
@@ -26,6 +27,7 @@ object Crypto {
     }
 
     fun encrypt(out: OutputStream, pass: CharArray): OutputStream {
+        if (pass.isEmpty()) return out.also { it.write(PLAIN) }
         val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
         val data = DataOutputStream(out)
         data.write(MAGIC)
@@ -71,7 +73,9 @@ object Crypto {
     fun decrypt(src: InputStream, pass: CharArray): InputStream {
         val data = DataInputStream(src)
         val magic = ByteArray(MAGIC.size).also { data.readFully(it) }
+        if (magic.contentEquals(PLAIN)) return data
         require(magic.contentEquals(MAGIC)) { "Not a ReVault backup" }
+        require(pass.isNotEmpty()) { "This backup needs its passphrase" }
         val salt = ByteArray(16).also { data.readFully(it) }
         val key = key(pass, salt)
         return object : InputStream() {
