@@ -174,7 +174,7 @@ fn handle(stream: UnixStream) -> io::Result<()> {
         return Err(err("caller is not ReVault"));
     }
     let mut reader = BufReader::new(stream.try_clone()?);
-    let mut writer = BufWriter::new(stream);
+    let mut writer = BufWriter::with_capacity(1 << 18, stream);
     let mut line = String::new();
     io::Read::take(&mut reader, 256).read_line(&mut line)?;
     // "BACKUP <pkg> <flags>" or "RESTORE <pkg>"

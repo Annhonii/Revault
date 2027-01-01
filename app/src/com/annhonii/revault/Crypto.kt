@@ -5,11 +5,13 @@ import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.InputStream
 import java.io.OutputStream
+import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.zip.Deflater
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 import javax.crypto.Cipher
+import javax.crypto.Mac
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.PBEKeySpec
@@ -20,11 +22,36 @@ object Crypto {
     private const val CHUNK = 64 * 1024
     private val MAGIC = "RVLT1".toByteArray()
     private val PLAIN = "RVLT0".toByteArray()
+    private val SHARED = "RVLT2".toByteArray()
+
+    // The slow password stretch runs once per session; each file gets its own key from it.
+    private val sessionSalt = ByteArray(16).also { SecureRandom().nextBytes(it) }
+    private var cachedId = ByteArray(0)
+    private var cachedMaster: SecretKeySpec? = null
+
+    @Synchronized
+    private fun master(pass: CharArray, salt: ByteArray): SecretKeySpec {
+        val id = MessageDigest.getInstance("SHA-256").run {
+            update(salt)
+            digest(String(pass).toByteArray())
+        }
+        cachedMaster?.let { if (id.contentEquals(cachedId)) return it }
+        return key(pass, salt).also {
+            cachedMaster = it
+            cachedId = id
+        }
+    }
+
+    private fun fileKey(master: SecretKeySpec, salt: ByteArray) = SecretKeySpec(
+        Mac.getInstance("HmacSHA256").run {
+            init(SecretKeySpec(master.encoded, "HmacSHA256"))
+            doFinal(salt)
+        }, "AES")
 
     /** Gzip first, then encrypt: encrypted bytes no longer compress. */
-    fun pack(out: OutputStream, pass: CharArray): OutputStream =
+    fun pack(out: OutputStream, pass: CharArray, level: Int = Deflater.BEST_SPEED): OutputStream =
         object : GZIPOutputStream(encrypt(out, pass), CHUNK) {
-            init { def.setLevel(Deflater.BEST_SPEED) }
+            init { def.setLevel(level) }
         }
 
     /** Also reads backups made before compression was added. */
@@ -49,9 +76,10 @@ object Crypto {
         if (pass.isEmpty()) return out.also { it.write(PLAIN) }
         val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
         val data = DataOutputStream(out)
-        data.write(MAGIC)
+        data.write(SHARED)
+        data.write(sessionSalt)
         data.write(salt)
-        val key = key(pass, salt)
+        val key = fileKey(master(pass, sessionSalt), salt)
         return object : OutputStream() {
             private val buf = ByteArray(CHUNK)
             private var len = 0
@@ -93,10 +121,15 @@ object Crypto {
         val data = DataInputStream(src)
         val magic = ByteArray(MAGIC.size).also { data.readFully(it) }
         if (magic.contentEquals(PLAIN)) return data
-        require(magic.contentEquals(MAGIC)) { "Not a ReVault backup" }
+        val shared = magic.contentEquals(SHARED)
+        require(shared || magic.contentEquals(MAGIC)) { "Not a ReVault backup" }
         require(pass.isNotEmpty()) { "This backup needs its passphrase" }
         val salt = ByteArray(16).also { data.readFully(it) }
-        val key = key(pass, salt)
+        // RVLT2 has a second salt for the per-file key; RVLT1 used the stretched key directly.
+        val key = if (shared) {
+            val fileSalt = ByteArray(16).also { data.readFully(it) }
+            fileKey(master(pass, salt), fileSalt)
+        } else key(pass, salt)
         return object : InputStream() {
             private var buf = ByteArray(0)
             private var pos = 0

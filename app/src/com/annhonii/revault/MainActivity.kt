@@ -17,6 +17,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
+import java.util.zip.Deflater
 import kotlin.concurrent.thread
 
 data class AppEntry(val pkg: String, val label: String)
@@ -148,7 +149,9 @@ class MainActivity : ComponentActivity() {
 
     private fun backupCategory(store: Backups, category: Category, options: Options): String {
         var line = ""
-        store.save(category.id, options) { line = PhoneData(this).write(category, it) }
+        // Photos and videos are already compressed; squeezing them again only costs time.
+        val level = if (category == Category.MEDIA) Deflater.NO_COMPRESSION else Deflater.BEST_SPEED
+        store.save(category.id, options, level) { line = PhoneData(this).write(category, it) }
         return line
     }
 

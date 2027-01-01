@@ -9,6 +9,7 @@ import java.io.OutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.zip.Deflater
 
 /** Each one has its own screen and its own backup files, named after `id`. */
 enum class Category(val id: String, val title: String, val subtitle: String, val icon: Int) {
@@ -71,14 +72,14 @@ class Backups(private val context: Context, private val tree: Uri) {
     }
 
     /** Writes to a .part file first; old versions are pruned only after success. */
-    fun save(name: String, options: Options, write: (OutputStream) -> Unit) {
+    fun save(name: String, options: Options, level: Int = Deflater.BEST_SPEED, write: (OutputStream) -> Unit) {
         val time = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
         val file = "$name@$time.rv"
         val dir = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
         val part = DocumentsContract.createDocument(resolver, dir, "application/octet-stream", "$file.part")
             ?: error("Cannot create $file")
         try {
-            Crypto.pack(resolver.openOutputStream(part)!!, options.passphrase.toCharArray()).use(write)
+            Crypto.pack(resolver.openOutputStream(part)!!, options.passphrase.toCharArray(), level).use(write)
             DocumentsContract.renameDocument(resolver, part, file) ?: error("Cannot rename $file")
         } catch (e: Exception) {
             runCatching { DocumentsContract.deleteDocument(resolver, part) }
