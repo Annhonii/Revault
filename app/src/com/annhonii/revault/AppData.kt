@@ -80,6 +80,22 @@ class AppData(private val context: Context) {
         }
     }
 
+    fun readTileSizes(): String {
+        val out = java.io.ByteArrayOutputStream()
+        request("QSGET -") { copyWithoutTrailer(it.inputStream, out) }
+        return out.toString("UTF-8")
+    }
+
+    fun writeTileSizes(xml: String) {
+        request("QSSET -") { socket ->
+            socket.outputStream.write(xml.toByteArray())
+            socket.outputStream.flush()
+            socket.shutdownOutput()
+            val reply = readLine(socket.inputStream)
+            check(reply == "OK") { reply }
+        }
+    }
+
     /** The daemon ends a complete archive with "OK\n"; keep that out of the file. */
     private fun copyWithoutTrailer(input: InputStream, out: OutputStream) {
         val buf = ByteArray(65536 + 3)

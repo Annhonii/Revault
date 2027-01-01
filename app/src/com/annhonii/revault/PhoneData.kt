@@ -74,7 +74,8 @@ class PhoneData(private val context: Context) {
             }
             Category.MEDIA -> error("handled above")
         }
-        return "Restored $count to ${category.title}"
+        val note = if (category == Category.QS_TILES) ". Reboot now to apply tile sizes" else ""
+        return "Restored $count to ${category.title}$note"
     }
 
     /** Tile order plus the related brightness slider and auto-add settings. */
@@ -87,6 +88,13 @@ class PhoneData(private val context: Context) {
         check(!Settings.Secure.getString(resolver, TILES_KEY).isNullOrEmpty()) {
             "No saved tile layout. Edit your Quick Settings once, then retry."
         }
+        // Large/small tile sizes; absent on ROMs whose SystemUI has no such file.
+        runCatching { AppData(context).readTileSizes() }.getOrNull()?.let { xml ->
+            for (name in TileSizes.names) {
+                val element = TileSizes.extract(xml, name) ?: continue
+                out.put(JSONObject().put("key", name).put("value", element))
+            }
+        }
         return out
     }
 
@@ -95,10 +103,16 @@ class PhoneData(private val context: Context) {
             .associate { it.getString("key") to it.getString("value") }
         check(TILES_KEY in values) { "Backup has no tiles" }
         // Order of qsKeys matters: auto-added tiles are recorded before the list is replaced.
-        return qsKeys.count { key ->
+        val count = qsKeys.count { key ->
             val value = values[key]
             value != null && Settings.Secure.putString(resolver, key, value)
         }
+        val sizes = values.filterKeys { it in TileSizes.names }
+        if (sizes.isEmpty()) return count
+        val apps = AppData(context)
+        val current = runCatching { apps.readTileSizes() }.getOrDefault("<map>\n</map>\n")
+        apps.writeTileSizes(TileSizes.merge(current, sizes))
+        return count + sizes.size
     }
 
     // Only settings that are safe to carry between ROMs.

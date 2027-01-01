@@ -19,6 +19,8 @@ const CLIENT: &str = "com.annhonii.revault";
 // AIDs that own Android/data and Android/obb
 const EXT_DATA_GID: u32 = 1078;
 const EXT_OBB_GID: u32 = 1079;
+// Holds the Quick Settings tile sizes; the only SystemUI file the app may touch.
+const QS_PREFS: &str = "/data/user_de/0/com.android.systemui/shared_prefs/quick_settings_prefs.xml";
 const XATTR: &[u8] = b"security.selinux\0";
 
 #[repr(C)]
@@ -147,6 +149,25 @@ fn restore(pkg: &str, input: &mut impl io::Read) -> io::Result<()> {
     })
 }
 
+/// Replaces the file through a temp copy that keeps the old owner and label.
+fn write_qs_prefs(data: &[u8]) -> io::Result<()> {
+    if !data.trim_ascii_end().ends_with(b"</map>") {
+        return Err(err("incomplete preferences file"));
+    }
+    let target = Path::new(QS_PREFS);
+    let dir = target.parent().ok_or_else(|| err("bad path"))?;
+    // A new ROM may not have written the file yet; the directory has the same owner.
+    let like = if target.is_file() { target } else { dir };
+    let meta = fs::symlink_metadata(like)?;
+    let label = label_of(like)?;
+    let temp = dir.join("quick_settings_prefs.revault");
+    fs::write(&temp, data)?;
+    lchown(&temp, Some(meta.uid()), Some(meta.gid()))?;
+    set_label(&temp, &label)?;
+    fs::set_permissions(&temp, fs::Permissions::from_mode(0o660))?;
+    fs::rename(&temp, target)
+}
+
 fn handle(stream: UnixStream) -> io::Result<()> {
     let allowed = fs::metadata(format!("/data/user/0/{CLIENT}"))?.uid();
     if peer_uid(&stream)? != allowed {
@@ -160,6 +181,23 @@ fn handle(stream: UnixStream) -> io::Result<()> {
     let mut parts = line.split_whitespace();
     let (cmd, pkg) = parts.next().zip(parts.next()).ok_or_else(|| err("bad request"))?;
     let flags: u8 = parts.next().and_then(|f| f.parse().ok()).unwrap_or(0);
+    // "QSGET -" and "QSSET -" work on one fixed file and take no package.
+    if cmd == "QSGET" || cmd == "QSSET" {
+        writer.write_all(b"OK\n")?;
+        writer.flush()?;
+        if cmd == "QSGET" {
+            writer.write_all(&fs::read(QS_PREFS)?)?;
+            writer.write_all(b"OK\n")?;
+        } else {
+            let mut data = Vec::new();
+            io::Read::read_to_end(&mut io::Read::take(&mut reader, 1 << 20), &mut data)?;
+            match write_qs_prefs(&data) {
+                Ok(()) => writer.write_all(b"OK\n")?,
+                Err(e) => writeln!(writer, "ERR {e}")?,
+            }
+        }
+        return writer.flush();
+    }
     if !valid_package(pkg) {
         writer.write_all(b"ERR bad package\n")?;
         return writer.flush();
