@@ -49,9 +49,9 @@ object Crypto {
         }, "AES")
 
     /** Gzip first, then encrypt: encrypted bytes no longer compress. */
-    fun pack(out: OutputStream, pass: CharArray, level: Int = Deflater.BEST_SPEED): OutputStream =
+    fun pack(out: OutputStream, pass: CharArray): OutputStream =
         object : GZIPOutputStream(encrypt(out, pass), CHUNK) {
-            init { def.setLevel(level) }
+            init { def.setLevel(Deflater.BEST_SPEED) }
         }
 
     /** Also reads backups made before compression was added. */

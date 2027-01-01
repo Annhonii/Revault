@@ -20,7 +20,7 @@ import org.json.JSONObject
 import java.io.InputStream
 import java.io.OutputStream
 
-/** Each category is backed up on its own; all but media are JSON arrays. */
+/** Each category is backed up on its own; stored as a JSON array. */
 class PhoneData(private val context: Context) {
     private val resolver = context.contentResolver
     private val wifi = context.getSystemService(WifiManager::class.java)!!
@@ -31,10 +31,6 @@ class PhoneData(private val context: Context) {
 
     /** Writes one category and returns a line for the log. */
     fun write(category: Category, out: OutputStream): String {
-        if (category == Category.MEDIA) {
-            val (saved, unreadable) = Media(context).write(out)
-            return "Saved $saved media files" + if (unreadable > 0) ", $unreadable unreadable" else ""
-        }
         val items = when (category) {
             Category.WIFI -> exportWifi()
             Category.MESSAGES -> rows(Telephony.Sms.CONTENT_URI, smsColumns)
@@ -42,7 +38,6 @@ class PhoneData(private val context: Context) {
             Category.CONTACTS -> exportContacts()
             Category.SETTINGS -> exportSettings()
             Category.QS_TILES -> exportTiles()
-            Category.MEDIA -> error("handled above")
         }
         out.write(items.toString().toByteArray())
         return "Saved ${items.length()} from ${category.title}"
@@ -50,11 +45,6 @@ class PhoneData(private val context: Context) {
 
     /** Existing entries are skipped. */
     fun read(category: Category, input: InputStream): String {
-        if (category == Category.MEDIA) {
-            val (added, failed) = Media(context).read(input)
-            check(failed == 0) { "$added restored, $failed could not be restored" }
-            return "Restored $added media files"
-        }
         val items = JSONArray(input.readBytes().decodeToString())
         val count = when (category) {
             Category.WIFI -> restoreWifi(items)
@@ -72,7 +62,6 @@ class PhoneData(private val context: Context) {
                     setSmsWrite(AppOpsManager.MODE_DEFAULT)
                 }
             }
-            Category.MEDIA -> error("handled above")
         }
         val note = if (category == Category.QS_TILES) ". Reboot now to apply tile sizes" else ""
         return "Restored $count to ${category.title}$note"

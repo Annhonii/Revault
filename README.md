@@ -20,7 +20,7 @@ Restore onto the same or a newer Android version.
 ## UI and options
 
 Material 3 (Compose) with wallpaper (Monet) colours. Per backup: APK, app data, protected data,
-external files, media, safe system settings, Quick Settings tile order and sizes (reboot after restore), history, search, skip cache, gzip compression, one-tap "Backup all", optional passphrase, versions to keep. Granted runtime permissions
+external files, safe system settings, Quick Settings tile order and sizes (reboot after restore), history, search, skip cache, gzip compression, one-tap "Backup all", optional passphrase, versions to keep. Granted runtime permissions
 are restored automatically. Without a passphrase, Wi-Fi passwords and app data are stored readable.
 
 ## Parts
