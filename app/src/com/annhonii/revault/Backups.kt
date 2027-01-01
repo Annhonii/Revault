@@ -11,11 +11,13 @@ import java.util.Date
 import java.util.Locale
 
 /** Each one has its own screen and its own backup files, named after `id`. */
-enum class Category(val id: String, val title: String, val icon: Int) {
-    WIFI("wifi", "Wi-Fi passwords", R.drawable.ic_wifi),
-    MESSAGES("messages", "Messages (SMS)", R.drawable.ic_message),
-    CALLS("calls", "Call logs", R.drawable.ic_call),
-    CONTACTS("contacts", "Contacts", R.drawable.ic_contact),
+enum class Category(val id: String, val title: String, val subtitle: String, val icon: Int) {
+    WIFI("wifi", "Wi-Fi", "Saved networks & passwords", R.drawable.ic_wifi),
+    MESSAGES("messages", "Messages", "SMS", R.drawable.ic_message),
+    CALLS("calls", "Call Logs", "Incoming, outgoing & missed", R.drawable.ic_call),
+    CONTACTS("contacts", "Contacts", "Your contacts", R.drawable.ic_contact),
+    SETTINGS("settings", "Settings", "System settings & preferences", R.drawable.ic_settings),
+    MEDIA("media", "Media", "Photos, videos & audio", R.drawable.ic_media),
 }
 
 data class Options(
@@ -33,28 +35,39 @@ data class Options(
 }
 
 /** One file: `<name>@<yyyyMMdd-HHmmss>.rv`, where name is a category id or a package. */
-data class Backup(val name: String, val time: String, val uri: Uri)
+data class Backup(val name: String, val time: String, val uri: Uri, val size: Long)
 
 class Backups(private val context: Context, private val tree: Uri) {
     private val resolver = context.contentResolver
 
-    private fun children(): Map<String, Uri> {
+    /** Bytes written by this instance. */
+    var written = 0L
+        private set
+
+    private class Child(val uri: Uri, val size: Long)
+
+    private fun children(): Map<String, Child> {
         val query = DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
-        val out = HashMap<String, Uri>()
-        resolver.query(query, arrayOf(Document.COLUMN_DISPLAY_NAME, Document.COLUMN_DOCUMENT_ID),
-            null, null, null)?.use {
+        val out = HashMap<String, Child>()
+        val columns = arrayOf(Document.COLUMN_DISPLAY_NAME, Document.COLUMN_DOCUMENT_ID, Document.COLUMN_SIZE)
+        resolver.query(query, columns, null, null, null)?.use {
             while (it.moveToNext()) {
-                out[it.getString(0)] = DocumentsContract.buildDocumentUriUsingTree(tree, it.getString(1))
+                out[it.getString(0)] =
+                    Child(DocumentsContract.buildDocumentUriUsingTree(tree, it.getString(1)), it.getLong(2))
             }
         }
         return out
     }
 
-    /** Newest first. */
-    fun list(): List<Backup> = children().mapNotNull { (file, uri) ->
+    /** Sorted by name, newest first. */
+    fun list(): List<Backup> = children().mapNotNull { (file, child) ->
         val match = Regex("""(.+)@(\d{8}-\d{6})\.rv""").matchEntire(file) ?: return@mapNotNull null
-        Backup(match.groupValues[1], match.groupValues[2], uri)
+        Backup(match.groupValues[1], match.groupValues[2], child.uri, child.size)
     }.sortedWith(compareBy<Backup> { it.name }.thenByDescending { it.time })
+
+    fun delete(backup: Backup) {
+        DocumentsContract.deleteDocument(resolver, backup.uri)
+    }
 
     /** Writes to a .part file first; old versions are pruned only after success. */
     fun save(name: String, options: Options, write: (OutputStream) -> Unit) {
@@ -70,6 +83,7 @@ class Backups(private val context: Context, private val tree: Uri) {
             runCatching { DocumentsContract.deleteDocument(resolver, part) }
             throw e
         }
+        written += children()[file]?.size ?: 0L
         if (options.keep > 0) {
             list().filter { it.name == name }.drop(options.keep)
                 .forEach { DocumentsContract.deleteDocument(resolver, it.uri) }

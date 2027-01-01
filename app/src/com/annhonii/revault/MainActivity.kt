@@ -5,6 +5,8 @@ import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.net.Uri
 import android.os.Bundle
+import android.os.Environment
+import android.os.StatFs
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -15,10 +17,10 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
-import org.json.JSONArray
 import kotlin.concurrent.thread
 
 data class AppEntry(val pkg: String, val label: String)
+data class LastBackup(val time: Long, val bytes: Long, val failed: Int)
 
 class MainActivity : ComponentActivity() {
     var folder by mutableStateOf<Uri?>(null)
@@ -29,7 +31,12 @@ class MainActivity : ComponentActivity() {
         private set
     var busy by mutableStateOf(false)
         private set
+    var last by mutableStateOf<LastBackup?>(null)
+        private set
+    var storage by mutableStateOf(0L to 0L)
+        private set
     val log = mutableStateListOf<String>()
+    private var failures = 0
 
     private val prefs by lazy { getSharedPreferences("revault", Context.MODE_PRIVATE) }
 
@@ -43,6 +50,8 @@ class MainActivity : ComponentActivity() {
             }
             ReVaultTheme { HomeScreen(this) { picker.launch(null) } }
         }
+        last = prefs.getLong("last_time", 0L).takeIf { it > 0 }
+            ?.let { LastBackup(it, prefs.getLong("last_bytes", 0L), prefs.getInt("last_failed", 0)) }
         refresh()
     }
 
@@ -62,7 +71,10 @@ class MainActivity : ComponentActivity() {
                 .map { AppEntry(it.packageName, pm.getApplicationLabel(it).toString()) }
                 .sortedBy { it.label.lowercase() }
             val found = folder?.let { runCatching { Backups(this, it).list() }.getOrNull() } ?: emptyList()
+            val disk = StatFs(Environment.getDataDirectory().path)
+            val space = (disk.totalBytes - disk.availableBytes) to disk.totalBytes
             runOnUiThread {
+                storage = space
                 apps = installed
                 backups = found
             }
@@ -71,20 +83,24 @@ class MainActivity : ComponentActivity() {
 
     private fun say(text: String) = runOnUiThread { log.add(text) }
 
-    private fun work(job: (Backups) -> Unit) {
+    private fun work(isBackup: Boolean = true, job: (Backups) -> Unit) {
         val uri = folder ?: return
         if (busy) return
         busy = true
+        failures = 0
         log.clear()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         thread {
+            val store = Backups(this, uri)
             try {
-                job(Backups(this, uri))
-                say("Done")
+                job(store)
+                say(if (failures == 0) "Done" else "Finished with $failures failed")
             } catch (e: Exception) {
+                failures++
                 say("Failed: ${e.message ?: e.javaClass.simpleName}")
             } finally {
                 runOnUiThread {
+                    if (isBackup) record(LastBackup(System.currentTimeMillis(), store.written, failures))
                     busy = false
                     window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                     refresh()
@@ -93,11 +109,22 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun record(result: LastBackup) {
+        last = result
+        prefs.edit().putLong("last_time", result.time).putLong("last_bytes", result.bytes)
+            .putInt("last_failed", result.failed).apply()
+    }
+
+    fun delete(backup: Backup) = work(isBackup = false) { it.delete(backup) }
+
     /** Runs one item; a failure is logged and the rest continue. */
     private fun step(label: String, action: () -> String): Boolean {
         say("$label…")
         return runCatching(action).onSuccess(::say)
-            .onFailure { say("Failed $label: ${it.message}") }.isSuccess
+            .onFailure {
+                failures++
+                say("Failed $label: ${it.message}")
+            }.isSuccess
     }
 
     fun backup(category: Category, options: Options) = work { store ->
@@ -120,9 +147,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun backupCategory(store: Backups, category: Category, options: Options): String {
-        val items = PhoneData(this).export(category)
-        store.save(category.id, options) { it.write(items.toString().toByteArray()) }
-        return "Saved ${items.length()} from ${category.title}"
+        var line = ""
+        store.save(category.id, options) { line = PhoneData(this).write(category, it) }
+        return line
     }
 
     /** Returns the packages that failed. */
@@ -134,14 +161,13 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-    fun restore(chosen: List<Backup>, passphrase: String) = work { store ->
+    fun restore(chosen: List<Backup>, passphrase: String) = work(isBackup = false) { store ->
         // Oldest first, so the newest version wins if two of one app are selected.
         for (item in chosen.sortedBy { it.time }) step(item.name) {
             store.open(item, passphrase).use { input ->
                 val category = Category.values().find { it.id == item.name }
                 if (category != null) {
-                    val items = JSONArray(input.readBytes().decodeToString())
-                    "Restored ${PhoneData(this).restore(category, items)} to ${category.title}"
+                    PhoneData(this).read(category, input)
                 } else {
                     AppData(this).restore(item.name, input)
                     "Restored ${item.name}"

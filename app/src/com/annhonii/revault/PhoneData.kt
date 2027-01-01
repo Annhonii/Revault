@@ -13,11 +13,14 @@ import android.provider.ContactsContract
 import android.provider.ContactsContract.CommonDataKinds.Email
 import android.provider.ContactsContract.CommonDataKinds.Phone
 import android.provider.ContactsContract.CommonDataKinds.StructuredName
+import android.provider.Settings
 import android.provider.Telephony
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.InputStream
+import java.io.OutputStream
 
-/** Wi-Fi, SMS, call log and contacts, each backed up on its own as a JSON array. */
+/** Each category is backed up on its own; all but media are JSON arrays. */
 class PhoneData(private val context: Context) {
     private val resolver = context.contentResolver
     private val wifi = context.getSystemService(WifiManager::class.java)!!
@@ -26,28 +29,97 @@ class PhoneData(private val context: Context) {
     private val callColumns = arrayOf(CallLog.Calls.NUMBER, CallLog.Calls.DATE,
         CallLog.Calls.DURATION, CallLog.Calls.TYPE, CallLog.Calls.NEW)
 
-    fun export(category: Category): JSONArray = when (category) {
-        Category.WIFI -> exportWifi()
-        Category.MESSAGES -> rows(Telephony.Sms.CONTENT_URI, smsColumns)
-        Category.CALLS -> rows(CallLog.Calls.CONTENT_URI, callColumns)
-        Category.CONTACTS -> exportContacts()
+    /** Writes one category and returns a line for the log. */
+    fun write(category: Category, out: OutputStream): String {
+        if (category == Category.MEDIA) {
+            val (saved, unreadable) = Media(context).write(out)
+            return "Saved $saved media files" + if (unreadable > 0) ", $unreadable unreadable" else ""
+        }
+        val items = when (category) {
+            Category.WIFI -> exportWifi()
+            Category.MESSAGES -> rows(Telephony.Sms.CONTENT_URI, smsColumns)
+            Category.CALLS -> rows(CallLog.Calls.CONTENT_URI, callColumns)
+            Category.CONTACTS -> exportContacts()
+            Category.SETTINGS -> exportSettings()
+            Category.MEDIA -> error("handled above")
+        }
+        out.write(items.toString().toByteArray())
+        return "Saved ${items.length()} from ${category.title}"
     }
 
-    /** Returns how many entries were added; existing ones are skipped. */
-    fun restore(category: Category, items: JSONArray): Int = when (category) {
-        Category.WIFI -> restoreWifi(items)
-        Category.CALLS -> insertMissing(CallLog.Calls.CONTENT_URI, items,
-            arrayOf(CallLog.Calls.NUMBER, CallLog.Calls.DATE))
-        Category.CONTACTS -> restoreContacts(items)
-        Category.MESSAGES -> {
-            // Only the default SMS app may write SMS; grant the app-op just for this step.
-            setSmsWrite(AppOpsManager.MODE_ALLOWED)
-            try {
-                insertMissing(Telephony.Sms.CONTENT_URI, items, arrayOf("address", "date", "body"))
-            } finally {
-                setSmsWrite(AppOpsManager.MODE_DEFAULT)
-            }
+    /** Existing entries are skipped. */
+    fun read(category: Category, input: InputStream): String {
+        if (category == Category.MEDIA) {
+            val (added, failed) = Media(context).read(input)
+            check(failed == 0) { "$added restored, $failed could not be restored" }
+            return "Restored $added media files"
         }
+        val items = JSONArray(input.readBytes().decodeToString())
+        val count = when (category) {
+            Category.WIFI -> restoreWifi(items)
+            Category.CALLS -> insertMissing(CallLog.Calls.CONTENT_URI, items,
+                arrayOf(CallLog.Calls.NUMBER, CallLog.Calls.DATE))
+            Category.CONTACTS -> restoreContacts(items)
+            Category.SETTINGS -> restoreSettings(items)
+            Category.MESSAGES -> {
+                // Only the default SMS app may write SMS; grant the app-op just for this step.
+                setSmsWrite(AppOpsManager.MODE_ALLOWED)
+                try {
+                    insertMissing(Telephony.Sms.CONTENT_URI, items, arrayOf("address", "date", "body"))
+                } finally {
+                    setSmsWrite(AppOpsManager.MODE_DEFAULT)
+                }
+            }
+            Category.MEDIA -> error("handled above")
+        }
+        return "Restored $count to ${category.title}"
+    }
+
+    // Only settings that are safe to carry between ROMs.
+    private val settingKeys = mapOf(
+        "system" to listOf("screen_off_timeout", "screen_brightness_mode", "font_scale",
+            "haptic_feedback_enabled", "accelerometer_rotation", "time_12_24", "sound_effects_enabled",
+            "vibrate_when_ringing", "show_password", "dtmf_tone"),
+        "secure" to listOf("ui_night_mode", "long_press_timeout", "show_ime_with_hard_keyboard",
+            "lock_screen_show_notifications", "lock_screen_allow_private_notifications",
+            "night_display_auto_mode", "night_display_activated", "doze_enabled", "screensaver_enabled"),
+        "global" to listOf("window_animation_scale", "transition_animation_scale",
+            "animator_duration_scale", "auto_time", "auto_time_zone", "stay_on_while_plugged_in"),
+    )
+
+    private fun exportSettings(): JSONArray {
+        val out = JSONArray()
+        for ((table, keys) in settingKeys) for (key in keys) {
+            val value = runCatching {
+                when (table) {
+                    "system" -> Settings.System.getString(resolver, key)
+                    "secure" -> Settings.Secure.getString(resolver, key)
+                    else -> Settings.Global.getString(resolver, key)
+                }
+            }.getOrNull() ?: continue
+            out.put(JSONObject().put("table", table).put("key", key).put("value", value))
+        }
+        return out
+    }
+
+    private fun restoreSettings(items: JSONArray): Int {
+        var count = 0
+        for (i in 0 until items.length()) {
+            val item = items.getJSONObject(i)
+            val table = item.getString("table")
+            val key = item.getString("key")
+            if (settingKeys[table]?.contains(key) != true) continue
+            val value = item.getString("value")
+            val done = runCatching {
+                when (table) {
+                    "system" -> Settings.System.putString(resolver, key, value)
+                    "secure" -> Settings.Secure.putString(resolver, key, value)
+                    else -> Settings.Global.putString(resolver, key, value)
+                }
+            }.getOrDefault(false)
+            if (done) count++
+        }
+        return count
     }
 
     private fun setSmsWrite(mode: Int) {
