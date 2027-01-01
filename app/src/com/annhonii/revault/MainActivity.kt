@@ -94,25 +94,45 @@ class MainActivity : ComponentActivity() {
     }
 
     /** Runs one item; a failure is logged and the rest continue. */
-    private fun step(label: String, action: () -> String) {
+    private fun step(label: String, action: () -> String): Boolean {
         say("$label…")
-        runCatching(action).onSuccess(::say).onFailure { say("Failed $label: ${it.message}") }
+        return runCatching(action).onSuccess(::say)
+            .onFailure { say("Failed $label: ${it.message}") }.isSuccess
     }
 
     fun backup(category: Category, options: Options) = work { store ->
-        step(category.title) {
-            val items = PhoneData(this).export(category)
-            store.save(category.id, options) { it.write(items.toString().toByteArray()) }
-            "Saved ${items.length()} from ${category.title}"
-        }
+        step(category.title) { backupCategory(store, category, options) }
     }
 
     fun backupApps(packages: List<String>, options: Options) = work { store ->
-        for (pkg in packages) step(pkg) {
-            store.save(pkg, options) { AppData(this).backup(pkg, it, options) }
-            "Saved $pkg"
-        }
+        backupEach(store, packages, options)
     }
+
+    /** Every category, then every installed app. One failure does not stop the rest. */
+    fun backupAll(options: Options) = work { store ->
+        val failed = mutableListOf<String>()
+        for (category in Category.values()) {
+            if (!step(category.title) { backupCategory(store, category, options) }) failed.add(category.title)
+        }
+        failed += backupEach(store, apps.map { it.pkg }, options)
+        say(if (failed.isEmpty()) "Everything backed up"
+            else "${failed.size} failed: ${failed.joinToString()}")
+    }
+
+    private fun backupCategory(store: Backups, category: Category, options: Options): String {
+        val items = PhoneData(this).export(category)
+        store.save(category.id, options) { it.write(items.toString().toByteArray()) }
+        return "Saved ${items.length()} from ${category.title}"
+    }
+
+    /** Returns the packages that failed. */
+    private fun backupEach(store: Backups, packages: List<String>, options: Options): List<String> =
+        packages.filterIndexed { i, pkg ->
+            !step("${i + 1}/${packages.size} $pkg") {
+                store.save(pkg, options) { AppData(this).backup(pkg, it, options) }
+                "Saved $pkg"
+            }
+        }
 
     fun restore(chosen: List<Backup>, passphrase: String) = work { store ->
         // Oldest first, so the newest version wins if two of one app are selected.

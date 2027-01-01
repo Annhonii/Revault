@@ -64,7 +64,7 @@ class Backups(private val context: Context, private val tree: Uri) {
         val part = DocumentsContract.createDocument(resolver, dir, "application/octet-stream", "$file.part")
             ?: error("Cannot create $file")
         try {
-            Crypto.encrypt(resolver.openOutputStream(part)!!, options.passphrase.toCharArray()).use(write)
+            Crypto.pack(resolver.openOutputStream(part)!!, options.passphrase.toCharArray()).use(write)
             DocumentsContract.renameDocument(resolver, part, file) ?: error("Cannot rename $file")
         } catch (e: Exception) {
             runCatching { DocumentsContract.deleteDocument(resolver, part) }
@@ -77,5 +77,5 @@ class Backups(private val context: Context, private val tree: Uri) {
     }
 
     fun open(backup: Backup, passphrase: String): InputStream =
-        Crypto.decrypt(resolver.openInputStream(backup.uri)!!.buffered(), passphrase.toCharArray())
+        Crypto.unpack(resolver.openInputStream(backup.uri)!!.buffered(), passphrase.toCharArray())
 }

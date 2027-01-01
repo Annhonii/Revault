@@ -1,10 +1,14 @@
 package com.annhonii.revault
 
+import java.io.BufferedInputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.InputStream
 import java.io.OutputStream
 import java.security.SecureRandom
+import java.util.zip.Deflater
+import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
 import javax.crypto.Cipher
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
@@ -16,6 +20,21 @@ object Crypto {
     private const val CHUNK = 64 * 1024
     private val MAGIC = "RVLT1".toByteArray()
     private val PLAIN = "RVLT0".toByteArray()
+
+    /** Gzip first, then encrypt: encrypted bytes no longer compress. */
+    fun pack(out: OutputStream, pass: CharArray): OutputStream =
+        object : GZIPOutputStream(encrypt(out, pass), CHUNK) {
+            init { def.setLevel(Deflater.BEST_SPEED) }
+        }
+
+    /** Also reads backups made before compression was added. */
+    fun unpack(src: InputStream, pass: CharArray): InputStream {
+        val plain = BufferedInputStream(decrypt(src, pass), CHUNK)
+        plain.mark(2)
+        val gzip = plain.read() == 0x1f && plain.read() == 0x8b
+        plain.reset()
+        return if (gzip) GZIPInputStream(plain, CHUNK) else plain
+    }
 
     private fun key(pass: CharArray, salt: ByteArray) = SecretKeySpec(
         SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")

@@ -119,7 +119,18 @@ private fun Page(
 
 @Composable
 private fun Overview(app: MainActivity, pickFolder: () -> Unit, open: (String) -> Unit) {
-    Page(app, "ReVault", onBack = null, pickFolder = pickFolder) {
+    var backingUpAll by remember { mutableStateOf(false) }
+    if (backingUpAll) {
+        OptionsSheet(restoring = false, isApps = true, onDismiss = { backingUpAll = false }) {
+            backingUpAll = false
+            app.backupAll(it)
+        }
+    }
+    Page(app, "ReVault", onBack = null, pickFolder = pickFolder, bottom = {
+        BigButton(if (app.folder == null) "Choose backup folder" else "Backup all", !app.busy) {
+            if (app.folder == null) pickFolder() else backingUpAll = true
+        }
+    }) {
         LazyColumn(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
