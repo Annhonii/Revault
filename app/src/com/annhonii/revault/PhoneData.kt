@@ -77,22 +77,34 @@ class PhoneData(private val context: Context) {
         return "Restored $count to ${category.title}"
     }
 
-    /** One entry per tile, in order. App tiles look like `custom(package/class)`. */
+    /** Tile order plus the related brightness slider and auto-add settings. */
     private fun exportTiles(): JSONArray {
-        val tiles = Settings.Secure.getString(resolver, QS_KEY)
-        check(!tiles.isNullOrEmpty()) { "No saved tile layout. Edit your Quick Settings once, then retry." }
-        return JSONArray(tiles.split(","))
+        val out = JSONArray()
+        for (key in qsKeys) {
+            val value = Settings.Secure.getString(resolver, key) ?: continue
+            out.put(JSONObject().put("key", key).put("value", value))
+        }
+        check(!Settings.Secure.getString(resolver, TILES_KEY).isNullOrEmpty()) {
+            "No saved tile layout. Edit your Quick Settings once, then retry."
+        }
+        return out
     }
 
     private fun restoreTiles(items: JSONArray): Int {
-        check(items.length() > 0) { "Backup has no tiles" }
-        val tiles = List(items.length()) { items.getString(it) }.joinToString(",")
-        check(Settings.Secure.putString(resolver, QS_KEY, tiles)) { "Could not save the tile layout" }
-        return items.length()
+        val values = (0 until items.length()).map { items.getJSONObject(it) }
+            .associate { it.getString("key") to it.getString("value") }
+        check(TILES_KEY in values) { "Backup has no tiles" }
+        // Order of qsKeys matters: auto-added tiles are recorded before the list is replaced.
+        return qsKeys.count { key ->
+            val value = values[key]
+            value != null && Settings.Secure.putString(resolver, key, value)
+        }
     }
 
     // Only settings that are safe to carry between ROMs.
-    private val QS_KEY = "sysui_qs_tiles"
+    private val TILES_KEY = "sysui_qs_tiles"
+    private val qsKeys = listOf("qs_auto_tiles", "qs_brightness_slider_position",
+        "qs_show_auto_brightness", "qs_show_brightness_slider", TILES_KEY)
 
     private val settingKeys = mapOf(
         "system" to listOf("screen_off_timeout", "screen_brightness_mode", "font_scale",
