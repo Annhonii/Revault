@@ -41,6 +41,7 @@ class PhoneData(private val context: Context) {
             Category.CALLS -> rows(CallLog.Calls.CONTENT_URI, callColumns)
             Category.CONTACTS -> exportContacts()
             Category.SETTINGS -> exportSettings()
+            Category.QS_TILES -> exportTiles()
             Category.MEDIA -> error("handled above")
         }
         out.write(items.toString().toByteArray())
@@ -61,6 +62,7 @@ class PhoneData(private val context: Context) {
                 arrayOf(CallLog.Calls.NUMBER, CallLog.Calls.DATE))
             Category.CONTACTS -> restoreContacts(items)
             Category.SETTINGS -> restoreSettings(items)
+            Category.QS_TILES -> restoreTiles(items)
             Category.MESSAGES -> {
                 // Only the default SMS app may write SMS; grant the app-op just for this step.
                 setSmsWrite(AppOpsManager.MODE_ALLOWED)
@@ -75,7 +77,23 @@ class PhoneData(private val context: Context) {
         return "Restored $count to ${category.title}"
     }
 
+    /** One entry per tile, in order. App tiles look like `custom(package/class)`. */
+    private fun exportTiles(): JSONArray {
+        val tiles = Settings.Secure.getString(resolver, QS_KEY)
+        check(!tiles.isNullOrEmpty()) { "No saved tile layout. Edit your Quick Settings once, then retry." }
+        return JSONArray(tiles.split(","))
+    }
+
+    private fun restoreTiles(items: JSONArray): Int {
+        check(items.length() > 0) { "Backup has no tiles" }
+        val tiles = List(items.length()) { items.getString(it) }.joinToString(",")
+        check(Settings.Secure.putString(resolver, QS_KEY, tiles)) { "Could not save the tile layout" }
+        return items.length()
+    }
+
     // Only settings that are safe to carry between ROMs.
+    private val QS_KEY = "sysui_qs_tiles"
+
     private val settingKeys = mapOf(
         "system" to listOf("screen_off_timeout", "screen_brightness_mode", "font_scale",
             "haptic_feedback_enabled", "accelerometer_rotation", "time_12_24", "sound_effects_enabled",

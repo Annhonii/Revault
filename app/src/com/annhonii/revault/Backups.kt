@@ -17,6 +17,7 @@ enum class Category(val id: String, val title: String, val subtitle: String, val
     CALLS("calls", "Call Logs", "Incoming, outgoing & missed", R.drawable.ic_call),
     CONTACTS("contacts", "Contacts", "Your contacts", R.drawable.ic_contact),
     SETTINGS("settings", "Settings", "System settings & preferences", R.drawable.ic_settings),
+    QS_TILES("qstiles", "Quick Settings", "Tile layout", R.drawable.ic_tiles),
     MEDIA("media", "Media", "Photos, videos & audio", R.drawable.ic_media),
 }
 
